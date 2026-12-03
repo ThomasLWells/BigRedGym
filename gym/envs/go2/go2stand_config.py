@@ -633,6 +633,12 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
             # cannot fit the return at all -- see Go2Stand._init_buffers.
             "foot_drift_obs",
             "drift_settled_obs",
+            # ...and how close the TIMEOUT is. Same defect as the two above,
+            # one termination later: balance_alive pays 10.6 a step, so the
+            # same state early and late in an episode carries a return that
+            # differs by three orders of magnitude. Already in [0, 1], so it
+            # takes no cfg.scaling entry.
+            "episode_phase_obs",
         ]
         normalize_obs = False
 

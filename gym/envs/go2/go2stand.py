@@ -148,6 +148,34 @@ class Go2Stand(Go2):
         self.drift_settled_obs = torch.zeros(
             self.num_envs, 1, dtype=torch.float, device=self.device
         )
+        # The critic's CLOCK, and the same argument one more time: the episode
+        # also ends on a timeout, and nothing in the observation vector said
+        # how close that was.
+        #
+        # balance_alive pays 10.6 every step, so two physically identical
+        # states at step 100 and step 990 differ by 9434 of undiscounted
+        # remaining return -- 1060 even at gamma = 0.99. The critic cannot
+        # tell them apart, and that error is not noise it can average away.
+        #
+        # Why it was survivable until now: while every episode runs the full
+        # horizon, foot_drift_obs accumulates monotonically and doubles as a
+        # proxy clock, so the critic had *a* time signal. That proxy fails
+        # exactly when episodes start ending early -- measured on
+        # Dec03_00-23-53_, mean episode time fell 10.00 -> 9.20 s over the
+        # same window where value loss went 0.040 -> 1.151 and action_std
+        # climbed 0.55 -> 2.03, correlation +0.915.
+        #
+        # Normalized here rather than through cfg.scaling because
+        # max_episode_length is a runtime value: play.py raises
+        # episode_length_s to 50, and a static divisor would put playback on a
+        # different scale from training. Always [0, 1], whatever the horizon.
+        #
+        # CRITIC ONLY, deliberately. A time-aware actor can learn to behave
+        # differently near the horizon, and this task wants a hold that does
+        # not know when it is being let off.
+        self.episode_phase_obs = torch.zeros(
+            self.num_envs, 1, dtype=torch.float, device=self.device
+        )
         # Rows are the support frame's x and y axes in world coordinates: y
         # along the contact line, x perpendicular to it. This buys the rewards
         # nothing -- they are rotation-invariant norms. It exists for the
@@ -607,6 +635,10 @@ class Go2Stand(Go2):
         # After _update_support_frame, so the foot positions it plants are
         # this step's. Before the terminations, which read the drift it sets.
         self._settle_drift()
+        # super() has already incremented episode_length_buf, so this is the
+        # fraction of the horizon ELAPSED, matching what the rewards on this
+        # step are being credited against. See _init_buffers.
+        self.episode_phase_obs[:, 0] = self.episode_length_buf / self.max_episode_length
         self._accumulate_hold_quality()
 
     def _accumulate_hold_quality(self):

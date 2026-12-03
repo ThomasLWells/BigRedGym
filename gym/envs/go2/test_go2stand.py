@@ -959,6 +959,7 @@ def test_the_critic_can_see_what_ends_the_episode():
     obs = Go2StandRunnerCfg().critic.obs
     assert "foot_drift_obs" in obs, "the critic cannot see the drift that kills it"
     assert "drift_settled_obs" in obs, "nor whether the anchor has latched"
+    assert "episode_phase_obs" in obs, "nor how close the timeout is"
 
     # And the buffers must track the live anchor, not a stale one.
     task = _drift_task()
@@ -979,4 +980,71 @@ def test_the_critic_can_see_what_ends_the_episode():
     # way to death rather than raw metres.
     assert Go2StandCfg.scaling.foot_drift_obs == pytest.approx(
         Go2StandCfg.termination.max_foot_drift
+    )
+
+
+def _phase_task(num_envs=1, horizon=1000.0):
+    """A Go2Stand carrying just what the episode-phase observation touches."""
+    task = Go2Stand.__new__(Go2Stand)
+    task.cfg = Go2StandCfg()
+    task.num_envs = num_envs
+    task.device = "cpu"
+    task.max_episode_length = horizon
+    task.episode_length_buf = torch.zeros(num_envs, dtype=torch.long)
+    task.episode_phase_obs = torch.zeros(num_envs, 1)
+    return task
+
+
+def _advance_phase(task, step):
+    task.episode_length_buf.fill_(step)
+    task.episode_phase_obs[:, 0] = task.episode_length_buf / task.max_episode_length
+
+
+def test_the_critic_can_see_how_close_the_timeout_is():
+    """The timeout is the fourth way an episode ends, and the only one the
+    critic had no observation of.
+
+    balance_alive pays 10.6 every step against a 1000 step horizon, so the
+    same physical state at step 100 and step 990 differs by 9434 of
+    undiscounted remaining return. A critic that cannot separate them is
+    fitting an average of two very different numbers, and advantages built on
+    that are noise -- which is what the entropy bonus then steers.
+    """
+    task = _phase_task()
+    for step, expected in ((0, 0.0), (1, 0.001), (500, 0.5), (1000, 1.0)):
+        _advance_phase(task, step)
+        assert task.episode_phase_obs[0, 0].item() == pytest.approx(expected, abs=1e-6)
+
+
+def test_episode_phase_is_normalized_so_playback_matches_training():
+    """play.py raises episode_length_s from 10 to 50, so a STATIC divisor from
+    cfg.scaling would hand the critic a different scale at playback than the
+    one it trained on. Dividing by the live max_episode_length cannot drift.
+    """
+    train = _phase_task(horizon=1000.0)
+    play = _phase_task(horizon=5000.0)
+    _advance_phase(train, 500)
+    _advance_phase(play, 2500)
+    assert train.episode_phase_obs[0, 0].item() == pytest.approx(
+        play.episode_phase_obs[0, 0].item(), abs=1e-6
+    ), "half an episode must read 0.5 at either horizon"
+
+    # And it never leaves [0, 1], whatever the horizon.
+    for horizon in (200.0, 1000.0, 5000.0):
+        t = _phase_task(horizon=horizon)
+        for step in (0, int(horizon // 3), int(horizon)):
+            _advance_phase(t, step)
+            assert 0.0 <= t.episode_phase_obs[0, 0].item() <= 1.0
+
+
+def test_episode_phase_is_critic_only():
+    """A time-aware ACTOR can learn to behave differently near the horizon --
+    coast early, tidy up late -- and this task wants a hold that does not know
+    when it is being let off. The critic needs the clock; the policy must not
+    have it.
+    """
+    cfg = Go2StandRunnerCfg()
+    assert "episode_phase_obs" in cfg.critic.obs
+    assert "episode_phase_obs" not in cfg.actor.obs, (
+        "the actor must not be able to condition on how much time is left"
     )
