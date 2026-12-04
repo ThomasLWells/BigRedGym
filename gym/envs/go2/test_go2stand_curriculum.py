@@ -85,6 +85,14 @@ def _curriculum_task(num_envs=100):
 STEPS_PER_ITERATION = 8
 # Control steps in an episode, matching episode_length_s / ctrl_dt.
 HORIZON = 1000
+# Clock a single review costs. Tests that only care about how the gate DECIDES
+# -- not about realistic episode pacing -- advance by this so each driver batch
+# retires exactly one review, instead of looping min_review_steps /
+# STEPS_PER_ITERATION times to buy the same thing. Derived, because that floor
+# moved 80 -> 2000 control steps to make the review cadence independent of the
+# control frequency, which took a review from 10 driver iterations to 250.
+REVIEW_STEPS = Go2StandCfg.curriculum.min_review_steps
+ITERATIONS_PER_REVIEW = math.ceil(REVIEW_STEPS / STEPS_PER_ITERATION)
 # A hold error comfortably inside cfg.curriculum.hold_attitude_error, which
 # is 0.01 chord = 0.57 degrees. A healthy policy measured over a full run
 # held 0.0062, so 0.004 is a realistic "good" value rather than a token. The
@@ -134,13 +142,24 @@ def _finish_episodes(
         task._curriculum_fresh |= mask
 
 
-def _run_reviews(task, reviews, success_fraction, limit=5000, hold_error=HELD):
+def _run_reviews(task, reviews, success_fraction, limit=None, hold_error=HELD):
     """Drive the task until ``reviews`` more reviews have fired.
 
     Tests say how many REVIEWS they want rather than how many episodes,
     because a review needs both floors satisfied and the episode count alone
     does not determine when one fires.
+
+    The default budget is DERIVED from min_review_steps rather than fixed,
+    because that floor sets how many driver iterations a single review costs:
+    it moved 80 -> 2000 control steps to make the review cadence independent
+    of the control frequency, which took a review from 10 driver iterations to
+    250 and silently exhausted a hardcoded 5000.
     """
+    if limit is None:
+        per_review = math.ceil(
+            task.cfg.curriculum.min_review_steps / STEPS_PER_ITERATION
+        )
+        limit = reviews * (per_review + 2) + 50
     target = task.curriculum_reviews + reviews
     for _ in range(limit):
         if task.curriculum_reviews >= target:
@@ -568,7 +587,7 @@ def test_the_dead_band_holds_a_stage_indefinitely():
     task.curriculum_stage = 5
     task._apply_curriculum_stage()
 
-    _finish_episodes(task, 400 * task.num_envs, middling)
+    _finish_episodes(task, 40 * task.num_envs, middling, steps=REVIEW_STEPS)
     assert task.curriculum_reviews > 10, "the test never reviewed"
     assert task.curriculum_stage == 5, "the dead band did not hold"
 
@@ -605,8 +624,10 @@ def test_stage_moves_one_at_a_time_and_stops_at_the_last():
     schedule would be an IndexError inside a reset, mid-training."""
     task = _curriculum_task()
     trace = [task.curriculum_stage]
-    for _ in range(3000):
-        _finish_episodes(task, task.num_envs, success_fraction=1.0)
+    # One review per batch, and 18 promotions need promote_reviews each, so
+    # this is comfortably more than the ladder can consume.
+    for _ in range(100):
+        _finish_episodes(task, task.num_envs, success_fraction=1.0, steps=REVIEW_STEPS)
         trace.append(task.curriculum_stage)
 
     assert max(abs(b - a) for a, b in zip(trace, trace[1:])) <= 1
@@ -768,7 +789,6 @@ def test_the_curriculum_no_ops_under_any_other_reset_mode():
     assert task._window_episodes == 0
 
 
-
 def test_curriculum_review_log_keeps_each_review_at_its_evaluated_stage(
     tmp_path, monkeypatch
 ):
@@ -813,7 +833,9 @@ def test_curriculum_review_log_keeps_each_review_at_its_evaluated_stage(
 
     promotion, demotion = reviews[-2:]
     assert (promotion["evaluated_stage"], promotion["resulting_stage"]) == (0, 1)
-    assert promotion["episodes"] == promotion["survivors"] == promotion["successes"] == 4
+    assert (
+        promotion["episodes"] == promotion["survivors"] == promotion["successes"] == 4
+    )
     assert promotion["hold_error"] == pytest.approx(HELD)
     assert (demotion["evaluated_stage"], demotion["resulting_stage"]) == (1, 0)
     assert demotion["survivors"] == demotion["successes"] == 0
@@ -823,7 +845,9 @@ def test_curriculum_review_log_keeps_each_review_at_its_evaluated_stage(
         vitals = json.loads(line)
         assert vitals["stand/curriculum_stage"] == 0
         assert vitals["stand/curriculum_review_stage"] == 1
-        assert vitals["stand/curriculum_review_control_step"] == demotion["control_step"]
+        assert (
+            vitals["stand/curriculum_review_control_step"] == demotion["control_step"]
+        )
     for key, expected in {
         "curriculum_window_rate": 0.0,
         "curriculum_survival_rate": 0.0,

@@ -1,3 +1,5 @@
+import json
+
 from types import SimpleNamespace
 
 import torch
@@ -134,3 +136,56 @@ def test_values_that_survive_two_decimals_keep_fixed_point():
     # Right at the boundary, where rounding to "0.01" still carries a digit.
     assert format_scalar(0.005) == "0.01"
     assert format_scalar(0.0049) == "4.90e-03"
+
+
+def _review_logger(log_dir, records):
+    logger = Logger()
+    logger.initialize(
+        num_envs=2,
+        episode_dt=0.1,
+        total_iterations=10,
+        device="cpu",
+        log_dir=log_dir,
+        curriculum_review_records=records,
+    )
+    # With a log_dir, finish_iteration also writes vitals, and collect_vitals
+    # reads three timer categories that the runner would have primed.
+    for category in ("iteration", "collection", "learning"):
+        logger.tic(category)
+        logger.toc(category)
+    return logger
+
+
+def test_review_records_are_not_dropped_silently_without_a_log_dir(capsys):
+    """The JSONL is the records' only sink, so with no log_dir they cannot be
+    persisted at all -- but losing them must be visible.
+
+    The queue still has to be drained: nothing reads the in-memory list, so
+    retaining it would grow for the length of the run on behalf of no reader.
+    Warn once per run rather than once per review.
+    """
+    records = [{"review_id": 1}, {"review_id": 2}]
+    logger = _review_logger(None, records)
+
+    logger.finish_iteration()
+    assert not records, "the queue must still be drained"
+    assert "discarding curriculum review records" in capsys.readouterr().out
+
+    records.extend([{"review_id": 3}])
+    logger.finish_iteration()
+    assert not records
+    assert capsys.readouterr().out == "", "the warning must not repeat every review"
+
+
+def test_review_records_are_written_and_drained_when_a_log_dir_exists(tmp_path):
+    """The normal path: records reach the file and the queue empties, with no
+    warning."""
+    records = [{"review_id": 1, "evaluated_stage": 0}]
+    logger = _review_logger(str(tmp_path), records)
+    logger.finish_iteration()
+
+    assert not records
+    rows = (tmp_path / "curriculum_reviews.jsonl").read_text().strip().splitlines()
+    assert len(rows) == 1
+    assert json.loads(rows[0])["review_id"] == 1
+    assert logger._warned_missing_review_sink is False

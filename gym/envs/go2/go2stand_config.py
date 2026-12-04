@@ -321,15 +321,36 @@ class Go2StandCfg(Go2Cfg):
         # steps per iteration = num_steps_per_env * n_policy_steps = 8 * 1 = 8,
         # so 80 steps is 10 iterations.
         #
-        # This floor is a guard, not the pacer, and it is worth knowing what
-        # the pacer is. A window needs EVERY env to finish an episode begun
-        # after the window opened; an env that reset just before it must first
-        # run out the episode already in flight, so the bound is two horizons
-        # -- 2000 control steps, 250 iterations -- and waiting for all of them
-        # means always paying it. Measured at 250 iterations per promotion.
-        # That latency is a property of episode_length_s, not a tunable, and
-        # it is what runner.max_iterations is sized against.
-        min_review_steps = 80
+        # A window needs EVERY env to finish an episode begun after the window
+        # opened; an env that reset just before it must first run out the
+        # episode already in flight, so the bound is two horizons and waiting
+        # for all of them means always paying it. At 100 Hz that is 2000
+        # control steps -- 250 iterations, measured -- and 80 was far below it,
+        # so this floor never bound and never paced anything.
+        #
+        # 2000, so that it DOES bind, and the cadence stops depending on the
+        # control rate. Two horizons is 2 * episode_length_s * ctrl_frequency,
+        # which shrinks with the frequency while the gradient work per
+        # iteration does not: at 42 Hz an episode is 420 control steps, a
+        # window fills in 840, and a review lands every 105 iterations instead
+        # of 250 -- so a stage gets 210 iterations of consolidation instead of
+        # 500. The task is HARDER at 42 Hz and would get 2.4x less training
+        # per stage, and a 42 Hz run would sit two stages ahead of a 100 Hz
+        # run at any matched iteration, which makes the two uncomparable.
+        #
+        #     100 Hz: max(fill 2000, floor 2000) = 2000 steps = 250 iterations
+        #      42 Hz: max(fill  840, floor 2000) = 2000 steps = 250 iterations
+        #
+        # It is therefore a count of GRADIENT STEPS, not of wall-clock, and
+        # must NOT be rescaled by the control frequency -- see
+        # configure_stand_control_frequency, which used to do exactly that and
+        # would drag this back to 840. At 100 Hz the floor and the fill are
+        # co-binding, so nothing about the established behaviour moves.
+        #
+        # CONVERSION, which moves if rollout_size or the actor frequency moves:
+        # steps per iteration = num_steps_per_env * n_policy_steps = 8 * 1 = 8,
+        # so 2000 steps is 250 iterations.
+        min_review_steps = 2000
         # Promote on sustained success, demote on sustained failure. The gap
         # between the two IS the anti-oscillation mechanism: a policy holding
         # 0.6 sits in the dead band and the stage does not move.

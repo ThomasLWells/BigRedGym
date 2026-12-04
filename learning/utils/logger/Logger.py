@@ -60,6 +60,13 @@ class Logger:
         # one JSON object per line at <log_dir>/vitals.jsonl.
         self.log_dir = log_dir
         self.curriculum_review_records = curriculum_review_records
+        # finish_iteration drains the review queue every iteration, and
+        # <log_dir>/curriculum_reviews.jsonl is its ONLY sink -- nothing reads
+        # the in-memory list. With no log_dir the records therefore cannot be
+        # persisted at all, so the drain still has to empty the queue or it
+        # grows for the length of the run with nothing ever reading it. What
+        # it must not do is drop them silently; this warns once instead.
+        self._warned_missing_review_sink = False
         self.initialized = True
 
     def register_category(self, category, target, attribute_list):
@@ -84,6 +91,18 @@ class Logger:
         if self.curriculum_review_records:
             if self.log_dir is not None:
                 self.log_curriculum_reviews()
+            elif not self._warned_missing_review_sink:
+                # Once per run, not per review: a curriculum fires a review
+                # every few hundred iterations and a warning per review would
+                # be scrolled past rather than read.
+                print(
+                    "WARNING: discarding curriculum review records -- this run "
+                    "has no log_dir (log_root=None), and the per-review JSONL "
+                    "is their only sink. The per-iteration review scalars "
+                    "(curriculum_window_rate and friends) still reach wandb "
+                    "and vitals; the per-review rows do not."
+                )
+                self._warned_missing_review_sink = True
             self.curriculum_review_records.clear()
         return None
 

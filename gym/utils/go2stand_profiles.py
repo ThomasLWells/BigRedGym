@@ -43,13 +43,13 @@ def configure_stand_control_frequency(task, env_cfg, train_cfg, frequency):
         raise ValueError("--control-frequency is only supported for go2stand")
 
     control = env_cfg.control
-    previous_frequency = control.ctrl_frequency
     decimation = math.ceil(control.desired_sim_frequency / frequency)
     control.ctrl_frequency = frequency
     control.desired_sim_frequency = frequency * decimation
     train_cfg.actor.frequency = frequency
 
-    # Keep the review's minimum elapsed time to within one control step.
-    env_cfg.curriculum.min_review_steps = math.ceil(
-        env_cfg.curriculum.min_review_steps * frequency / previous_frequency
-    )
+    # min_review_steps is deliberately NOT rescaled here. It used to be, to
+    # hold the review's minimum elapsed WALL CLOCK fixed -- but the quantity
+    # that has to stay fixed is gradient steps per curriculum stage, and
+    # scaling it down is what let a 42 Hz run promote every 210 iterations
+    # against a 100 Hz run's 500. See cfg.curriculum.min_review_steps.
