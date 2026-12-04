@@ -41,6 +41,7 @@ class Logger:
         total_iterations=100,
         device="cpu",
         log_dir=None,
+        curriculum_review_records=None,
     ):
         self.device = device
 
@@ -58,6 +59,7 @@ class Logger:
         # Optional local per-iteration vitals sink (independent of wandb) —
         # one JSON object per line at <log_dir>/vitals.jsonl.
         self.log_dir = log_dir
+        self.curriculum_review_records = curriculum_review_records
         self.initialized = True
 
     def register_category(self, category, target, attribute_list):
@@ -79,6 +81,10 @@ class Logger:
             self.log_to_wandb()
         if self.log_dir is not None:
             self.log_to_file()
+        if self.curriculum_review_records:
+            if self.log_dir is not None:
+                self.log_curriculum_reviews()
+            self.curriculum_review_records.clear()
         return None
 
     @staticmethod
@@ -112,6 +118,15 @@ class Logger:
         os.makedirs(self.log_dir, exist_ok=True)
         with open(os.path.join(self.log_dir, "vitals.jsonl"), "a") as f:
             f.write(json.dumps(self.collect_vitals()) + "\n")
+
+    def log_curriculum_reviews(self):
+        path = os.path.join(self.log_dir, "curriculum_reviews.jsonl")
+        rows = [
+            json.dumps({**record, "iteration": self.iteration_counter})
+            for record in self.curriculum_review_records
+        ]
+        with open(path, "a") as f:
+            f.write("\n".join(rows) + "\n")
 
     def estimate_ETA(self, times=["runtime"], mode="total"):
         if mode == "total":

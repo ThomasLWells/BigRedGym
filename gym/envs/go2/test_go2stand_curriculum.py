@@ -4,6 +4,7 @@ The constants come from the task config, so these tests fail if a measured
 value is edited without re-measuring.
 """
 
+import json
 import math
 
 import pytest
@@ -12,6 +13,7 @@ import torch
 from gym.envs.go2.go2stand import Go2Stand
 from gym.envs.go2.go2stand_config import Go2StandCfg
 from gym.envs.go2.go2stand_curriculum import GRAVITY, HandstandPendulum
+from learning.utils.logger.Logger import Logger
 
 # The real schedule, not a stand-in, so every parametrized test below runs on
 # the stages training will actually see.
@@ -45,6 +47,9 @@ def _curriculum_task(num_envs=100):
     task.curriculum_window_rate = 0.0
     task.curriculum_good_reviews = 0
     task.curriculum_reviews = 0
+    task.curriculum_review_stage = -1
+    task.curriculum_review_control_step = -1
+    task.curriculum_review_records = []
     task.curriculum_review_episodes = 0.0
     task.curriculum_survival_rate = 0.0
     task.curriculum_hold_error = 0.0
@@ -761,3 +766,89 @@ def test_the_curriculum_no_ops_under_any_other_reset_mode():
     assert task.curriculum_reviews == 0, "reviewed with the curriculum inactive"
     assert task.curriculum_stage == 0
     assert task._window_episodes == 0
+
+
+
+def test_curriculum_review_log_keeps_each_review_at_its_evaluated_stage(
+    tmp_path, monkeypatch
+):
+    task = _curriculum_task(num_envs=4)
+    logger = Logger()
+    logger.initialize(
+        num_envs=task.num_envs,
+        log_dir=tmp_path,
+        curriculum_review_records=task.curriculum_review_records,
+    )
+    for category, attributes in task.log_categories.items():
+        logger.register_category(category, task, attributes)
+    task.com_height = 0.5
+
+    _run_reviews(task, task.cfg.curriculum.promote_reviews, success_fraction=1)
+    assert task.curriculum_stage == 1
+    _run_reviews(task, 1, success_fraction=0)
+    assert task.curriculum_stage == 0
+
+    wandb_records = []
+    monkeypatch.setattr("wandb.run", object())
+    monkeypatch.setattr("wandb.log", wandb_records.append)
+
+    for category in ("iteration", "collection", "learning"):
+        logger.tic(category)
+        logger.toc(category)
+    logger.log_all_categories()
+    logger.finish_iteration()
+    logger.log_all_categories()
+    logger.finish_iteration()
+
+    path = tmp_path / "curriculum_reviews.jsonl"
+    reviews = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [row["review_id"] for row in reviews] == list(
+        range(1, task.curriculum_reviews + 1)
+    )
+    assert all(row["iteration"] == 1 for row in reviews)
+    assert [row["control_step"] for row in reviews] == sorted(
+        {row["control_step"] for row in reviews}
+    )
+    assert not task.curriculum_review_records
+
+    promotion, demotion = reviews[-2:]
+    assert (promotion["evaluated_stage"], promotion["resulting_stage"]) == (0, 1)
+    assert promotion["episodes"] == promotion["survivors"] == promotion["successes"] == 4
+    assert promotion["hold_error"] == pytest.approx(HELD)
+    assert (demotion["evaluated_stage"], demotion["resulting_stage"]) == (1, 0)
+    assert demotion["survivors"] == demotion["successes"] == 0
+    assert demotion["hold_error"] is None
+
+    for line in (tmp_path / "vitals.jsonl").read_text().splitlines():
+        vitals = json.loads(line)
+        assert vitals["stand/curriculum_stage"] == 0
+        assert vitals["stand/curriculum_review_stage"] == 1
+        assert vitals["stand/curriculum_review_control_step"] == demotion["control_step"]
+    for key, expected in {
+        "curriculum_window_rate": 0.0,
+        "curriculum_survival_rate": 0.0,
+        "curriculum_hold_error": 0.0,
+        "curriculum_review_episodes": 4,
+        "curriculum_review_stage": 1,
+        "curriculum_review_control_step": demotion["control_step"],
+    }.items():
+        assert vitals[f"stand/{key}"] == expected
+        assert [row[f"stand/{key}"] for row in wandb_records] == [expected, expected]
+
+
+def test_edge_weighted_lean_stays_on_the_curriculum_manifold(pendulum):
+    for epsilon in (STAGES[0], STAGES[-1]):
+        generator = torch.Generator()
+        nominal_lean, _ = pendulum.sample(
+            epsilon, 4096, generator=generator.manual_seed(42)
+        )
+        lean, rate = pendulum.sample(
+            epsilon, 4096, generator=generator.manual_seed(42), lean_power=0.65
+        )
+        assert lean.abs().mean() > nominal_lean.abs().mean()
+        assert lean.abs().max() <= pendulum.max_lean_at_rest(epsilon)
+        assert pendulum.energy_deficit(lean, rate).abs().max() <= epsilon + 1e-4
+        lower, upper = pendulum.rate_band(lean, epsilon)
+        assert (rate.abs() >= lower - 1e-6).all()
+        assert (rate.abs() <= upper + 1e-6).all()
+        assert (lean[lower > 0] * rate[lower > 0] < 0).all()

@@ -13,9 +13,11 @@ Supports MuJoCo CPU/Warp and optional VSim checkpoints.
 import argparse
 import math
 import random
+from copy import deepcopy
 
 import torch
 
+from gym.utils.go2stand_profiles import configure_stand_control_frequency
 from gym.utils.helpers import set_seed
 from gym.utils.task_registry import task_registry
 
@@ -57,6 +59,12 @@ def get_play_args(argv=None):
         action="store_true",
         help="Load environment and runner configs saved with the selected run.",
     )
+    parser.add_argument(
+        "--control-frequency",
+        type=int,
+        choices=(42, 100),
+        help="Go2 stand policy update rate in Hz (match the training run)",
+    )
     parser.add_argument("--headless", action="store_true", default=False)
     parser.add_argument(
         "--backend",
@@ -95,6 +103,13 @@ def setup(args):
         experiment_name=args.experiment_name,
         load_run=args.load_run,
     )
+
+    control_frequency = getattr(args, "control_frequency", None)
+    if control_frequency is not None:
+        env_cfg, train_cfg = deepcopy((env_cfg, train_cfg))
+        configure_stand_control_frequency(
+            args.task, env_cfg, train_cfg, control_frequency
+        )
 
     # Play-time overrides — small batch, long episodes, no pushes.
     env_cfg.env.num_envs = args.num_envs

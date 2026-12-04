@@ -191,12 +191,18 @@ class HandstandPendulum:
 
     # ------------ sampling ----------------
 
-    def sample(self, epsilon, count, generator=None, lean_cap=None, device=None):
-        """Draw ``count`` states uniformly from S(epsilon).
+    def sample(
+        self, epsilon, count, generator=None, lean_cap=None, device=None, lean_power=1.0
+    ):
+        """Draw ``count`` states from S(epsilon).
 
         ``lean_cap`` defaults to ``max_lean_at_rest(epsilon)`` and is clipped
         to the attitude termination, beyond which a sample would terminate on
         its first step and teach nothing.
+
+        Lean is uniform when ``lean_power`` is 1. Smaller positive values
+        concentrate starts near the cap; larger values favor the center.
+        The rate band is computed from the resulting lean in all cases.
 
         ``device`` draws directly where the simulator wants the states, so a
         GPU reset costs no host transfer; ``generator`` must live on the same
@@ -208,7 +214,10 @@ class HandstandPendulum:
         def uniform():
             return torch.rand(count, generator=generator, device=device)
 
-        theta = (uniform() * 2.0 - 1.0) * cap
+        unit_lean = uniform() * 2.0 - 1.0
+        if lean_power != 1.0:
+            unit_lean = torch.sign(unit_lean) * unit_lean.abs().pow(lean_power)
+        theta = unit_lean * cap
         lo, hi = self.rate_band(theta, epsilon)
         magnitude = lo + uniform() * (hi - lo)
 

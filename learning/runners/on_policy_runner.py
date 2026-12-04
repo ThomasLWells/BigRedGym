@@ -192,6 +192,9 @@ class OnPolicyRunner(BaseRunner):
             self.cfg["max_iterations"],
             self.device,
             log_dir=self.log_dir,
+            curriculum_review_records=getattr(
+                self.env, "curriculum_review_records", None
+            ),
         )
 
         logger.register_rewards(list(self.critic_cfg["reward"]["weights"].keys()))

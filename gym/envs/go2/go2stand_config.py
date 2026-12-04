@@ -281,6 +281,7 @@ class Go2StandCfg(Go2Cfg):
         start_energy = CURRICULUM_START_ENERGY
         ratio = CURRICULUM_RATIO
         max_lean_step = CURRICULUM_MAX_LEAN_STEP
+        reset_lean_power = 1.0
 
         # Advancement, by periodic REVIEW rather than a running average. A
         # review fires once the window holds both enough episodes and enough
